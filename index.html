@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Railway Station — Live Control</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --red: #ef4444;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 { font-size: 20px; margin: 0; }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 6px solid var(--green);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card.YELLOW { border-left-color: var(--yellow); }
+    .card.RED { border-left-color: var(--red); background: #241115; }
+    .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .value { font-size: 26px; font-weight: 700; margin: 8px 0 4px; }
+    .sub { font-size: 13px; color: #cbd5e1; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--blue);
+    }
+    button.danger { background: var(--red); }
+    button.secondary { background: #334155; }
+    .log {
+      margin-top: 18px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      max-height: 200px;
+      overflow-y: auto;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .log div { padding: 3px 0; border-bottom: 1px solid #182232; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Smart Railway Station — Web Dashboard</h1>
+    <div id="conn-pill" class="pill">MQTT: Connecting...</div>
+  </header>
+
+  <div class="grid">
+    <div id="c-wash" class="card">
+      <div class="label">Washroom 1</div>
+      <div id="v-wash" class="value">--</div>
+      <div id="s-wash" class="sub">Uses: -- | Gas: -- ppm | Water: --</div>
+    </div>
+    <div id="c-bin" class="card">
+      <div class="label">Clean Station / Bins</div>
+      <div id="v-bin" class="value">--%</div>
+      <div id="s-bin" class="sub">Bin Fill Level</div>
+    </div>
+    <div id="c-crowd" class="card">
+      <div class="label">Crowd Density</div>
+      <div id="v-crowd" class="value">--</div>
+      <div id="s-crowd" class="sub">Platform 1 Count</div>
+    </div>
+    <div id="c-esc" class="card">
+      <div class="label">Escalation Timer</div>
+      <div id="v-esc" class="value" style="font-size:18px;">CLEAR</div>
+      <div id="s-esc" class="sub">0s Cleaner → 10s Sup → 20s Mgr</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="danger" onclick="simAlert()">Simulate Alert</button>
+    <button onclick="simReset()">Simulate RFID Reset</button>
+    <button class="secondary" onclick="clearLog()">Clear Log</button>
+  </div>
+
+  <div id="log" class="log"></div>
+
+  <script>
+    const BROKER_WSS = "wss://broker.hivemq.com:8884/mqtt";
+    const BASE = "station/demo";
+
+    // Demo timings (ms): 10s Supervisor, 20s Manager. Change to 900000 / 1800000 for 15m/30m.
+    const L1_MS = 10000;
+    const L2_MS = 20000;
+
+    let incidentStart = null;
+    let sentL1 = false;
+    let sentL2 = false;
+
+    const client = mqtt.connect(BROKER_WSS, {
+      clientId: "web_dash_" + Math.random().toString(16).slice(2, 8),
+      clean: true
+    });
+
+    const pill = document.getElementById("conn-pill");
+    const logEl = document.getElementById("log");
+
+    function logMsg(text) {
+      const row = document.createElement("div");
+      row.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+      logEl.prepend(row);
+    }
+
+    function clearLog() { logEl.innerHTML = ""; }
+
+    function setCard(id, status) {
+      document.getElementById(id).className = "card " + (status || "GREEN");
+    }
+
+    client.on("connect", () => {
+      pill.textContent = "MQTT: Connected";
+      pill.style.borderColor = "#22c55e";
+      client.subscribe(`${BASE}/#`);
+      logMsg("Connected to MQTT broker.");
+    });
+
+    client.on("offline", () => {
+      pill.textContent = "MQTT: Offline";
+      pill.style.borderColor = "#ef4444";
+    });
+
+    client.on("message", (topic, payload) => {
+      const raw = payload.toString();
+      logMsg(`${topic} -> ${raw}`);
+      let data = {};
+      try { data = JSON.parse(raw); } catch { return; }
+
+      if (topic.endsWith("/washroom/1")) {
+        const st = data.status || "GREEN";
+        setCard("c-wash", st);
+        document.getElementById("v-wash").textContent = st;
+        document.getElementById("s-wash").textContent =
+          `Uses: ${data.uses ?? "--"} | Gas: ${data.gas_ppm ?? "--"} ppm | Water: ${data.water_ok === false ? "LOW" : "OK"}`;
+
+        if (st === "RED" && !incidentStart) {
+          incidentStart = Date.now();
+          sentL1 = false;
+          sentL2 = false;
+          logMsg("ALERT: Cleaner notified on dashboard.");
+        } else if (st === "GREEN") {
+          incidentStart = null;
+          sentL1 = false;
+          sentL2 = false;
+        }
+      }
+
+      if (topic.endsWith("/bin/1")) {
+        const fill = data.fill_pct ?? 0;
+        const st = fill >= 80 ? "RED" : fill >= 50 ? "YELLOW" : "GREEN";
+        setCard("c-bin", st);
+        document.getElementById("v-bin").textContent = fill + "%";
+      }
+
+      if (topic.endsWith("/crowd/p1")) {
+        const count = data.count ?? 0;
+        const st = count >= 40 ? "RED" : count >= 25 ? "YELLOW" : "GREEN";
+        setCard("c-crowd", st);
+        document.getElementById("v-crowd").textContent = count;
+      }
+
+      if (topic.endsWith("/washroom/1/reset")) {
+        incidentStart = null;
+        sentL1 = false;
+        sentL2 = false;
+        logMsg(`RESOLVED via RFID: ${data.rfid_tag || "CARD"}`);
+      }
+    });
+
+    setInterval(() => {
+      const card = document.getElementById("c-esc");
+      const val = document.getElementById("v-esc");
+      if (!incidentStart) {
+        card.className = "card GREEN";
+        val.textContent = "CLEAR";
+        return;
+      }
+      const elapsed = Date.now() - incidentStart;
+      if (elapsed >= L2_MS) {
+        card.className = "card RED";
+        val.textContent = "MGR ESCALATED";
+        if (!sentL2) { sentL2 = true; logMsg("CRITICAL L2: Escalated to Station Manager."); }
+      } else if (elapsed >= L1_MS) {
+        card.className = "card YELLOW";
+        val.textContent = "SUP ESCALATED";
+        if (!sentL1) { sentL1 = true; logMsg("ESCALATION L1: Escalated to Supervisor."); }
+      } else {
+        card.className = "card RED";
+        val.textContent = `CLEANER (${Math.floor(elapsed / 1000)}s)`;
+      }
+    }, 500);
+
+    function simAlert() {
+      client.publish(`${BASE}/washroom/1`, JSON.stringify({ status: "RED", uses: 50, gas_ppm: 610, water_ok: false }), { retain: true });
+      client.publish(`${BASE}/bin/1`, JSON.stringify({ fill_pct: 92 }), { retain: true });
+      client.publish(`${BASE}/crowd/p1`, JSON.stringify({ count: 46 }), { retain: true });
+    }
+
+    function simReset() {
+      client.publish(`${BASE}/washroom/1/reset`, JSON.stringify({ rfid_tag: "CLEANER-07" }));
+      client.publish(`${BASE}/washroom/1`, JSON.stringify({ status: "GREEN", uses: 0, gas_ppm: 180, water_ok: true }), { retain: true });
+      client.publish(`${BASE}/bin/1`, JSON.stringify({ fill_pct: 20 }), { retain: true });
+      client.publish(`${BASE}/crowd/p1`, JSON.stringify({ count: 14 }), { retain: true });
+    }
+  </script>
+</body>
+</html>
